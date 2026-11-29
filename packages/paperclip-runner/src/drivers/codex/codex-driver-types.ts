@@ -115,7 +115,7 @@ export type CodexGoalAvailability =
   | "unsupported"
   | "policy_disabled";
 
-export type SemanticResultAdmission = "committed" | "identical" | "conflict";
+export type SemanticResultAdmission = "committed" | "identical" | "conflict" | "ignored";
 
 export interface TerminalReplayConflict {
   code: "conflicting_semantic_result" | "conflicting_turn_terminal";

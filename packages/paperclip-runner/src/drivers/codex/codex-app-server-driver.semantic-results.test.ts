@@ -394,6 +394,38 @@ describe("Codex app-server Codex driver", () => {
     );
   });
 
+  it("ignores hollow provider done and admits a later supported completion", async () => {
+    const transport = new FakeCodexTransport();
+    const session = await makeDriver([transport]).openSession({
+      runId: "run-hollow-done", normalizedSessionId: "normalized-hollow-done",
+      workingDirectory: WORKSPACE,
+    });
+    try {
+      await session.startTurn({ message: { role: "user", text: "Complete." } });
+      transport.push("item/completed", {
+        threadId: "thread-1", turnId: "turn-1",
+        item: { id: "hollow", type: "agentMessage", text: JSON.stringify({
+          ...result, evidence: [{ ref: "provider:codex:agent-message" }],
+          artifacts: [], verification: [],
+        }) },
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect((await session.snapshot()).semanticResult).toBeNull();
+      transport.push("item/completed", {
+        threadId: "thread-1", turnId: "turn-1",
+        item: { id: "supported", type: "agentMessage", text: JSON.stringify(result) },
+      });
+      transport.push("turn/completed", {
+        threadId: "thread-1", turn: { id: "turn-1", status: "completed", items: [] },
+      });
+      const events = await collectUntilTerminal(session.events());
+      expect(events.filter(event => event.eventType === "run.result.proposed")).toHaveLength(1);
+      expect(events.some(event => event.eventType === "harness.diagnostic" &&
+        event.payload.code === "hollow_provider_agent_message_done")).toBe(true);
+      expect((await session.snapshot()).semanticResult?.result).toEqual(result);
+    } finally { await session.close(); }
+  });
+
   it("fails closed when an agent message changes a tool-committed result", async () => {
     const transport = new FakeCodexTransport();
     const session = await makeDriver([transport]).openSession({

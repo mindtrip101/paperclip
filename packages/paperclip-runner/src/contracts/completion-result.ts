@@ -417,3 +417,20 @@ export const PRP_BLOCK_RESULT_PROVIDER_INPUT_SCHEMA = {
     blocker: PRP_BLOCK_RESULT_OUTPUT_SCHEMA.properties.blocker,
   },
 } as const;
+
+export function isHollowProviderAgentMessageDone(result: {
+  reportedWorkDisposition?: string;
+  completionClaim?: { objectiveSatisfied?: boolean };
+  evidence?: ReadonlyArray<{ ref?: string } | null | undefined> | null;
+  artifacts?: readonly unknown[] | null;
+  verification?: readonly unknown[] | null;
+} | null | undefined): boolean {
+  if (!result) return false;
+  if (result.reportedWorkDisposition !== "done") return false;
+  if (result.completionClaim?.objectiveSatisfied !== true) return false;
+  if ((result.artifacts ?? []).length > 0) return false;
+  if ((result.verification ?? []).length > 0) return false;
+  const evidence = result.evidence ?? [];
+  if (evidence.length === 0) return false;
+  return evidence.every((item) => item?.ref === "provider:codex:agent-message");
+}
