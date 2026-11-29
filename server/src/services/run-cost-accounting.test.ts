@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { agents, companies, costEvents, createDb, heartbeatRuns, promptInjectionInvocations, type Db } from "@paperclipai/db";
+import { agents, budgetReservations, companies, costEvents, createDb, heartbeatRuns, issues, nativeRunFinalizations, promptInjectionInvocations, type Db } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
 import { accountRunCost, createCostAccountingReconciler, readCostAccountingWork } from "./run-cost-accounting.js";
 
@@ -110,5 +110,84 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(run.costAccountedAt).not.toBeNull();
     expect(run.costAccountingPending).toBe(false);
     expect(await db.select().from(costEvents)).toHaveLength(1);
+  });
+
+  it("settles a failed subscription-included run that never recorded a usage receipt", async () => {
+    const { companyId, agentId, runId } = await seed({
+      status: "failed",
+      usageJson: {
+        accountingReceiptReady: false,
+        billingType: "subscription_included",
+        provider: "codex",
+        model: "local/code",
+        costStatus: "unpriced",
+        inputTokens: 0,
+        outputTokens: 0,
+      },
+    });
+    await db.insert(budgetReservations).values({ companyId, agentId, runId, amountCents: "0" });
+    expect((await readCostAccountingWork(db, Date.now(), directory)).pending).toBe(true);
+    expect(await accountRunCost(db, runId)).toBe(true);
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run.costAccountingPending).toBe(false);
+    expect(run.costAccountedAt).not.toBeNull();
+    const events = await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.heartbeatRunId, runId)));
+    expect(events).toHaveLength(1);
+    expect(events[0].costCents).toBe(0);
+    expect(events[0].billingType).toBe("subscription_included");
+    expect((await db.select().from(budgetReservations).where(eq(budgetReservations.runId, runId)))[0].state).toBe("settled");
+    expect(await readCostAccountingWork(db, Date.now(), directory)).toEqual({ pending: false, nextRunAt: null });
+  });
+
+  it("still waits for a missing metered receipt on a failed run", async () => {
+    const { runId } = await seed({
+      status: "failed",
+      usageJson: { accountingReceiptReady: false, billingType: "metered_api", inputTokens: 5 },
+    });
+    expect(await accountRunCost(db, runId)).toBe(false);
+    expect(await readCostAccountingWork(db, Date.now(), directory)).toEqual({ pending: false, nextRunAt: null });
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run.costAccountingPending).toBe(true);
+    expect(run.costAccountedAt).toBeNull();
+  });
+
+  it("still waits for a missing receipt on a succeeded subscription-included run", async () => {
+    const { runId } = await seed({
+      status: "succeeded",
+      usageJson: { accountingReceiptReady: false, billingType: "subscription_included", inputTokens: 0, outputTokens: 0 },
+    });
+    expect(await accountRunCost(db, runId)).toBe(false);
+    expect(await readCostAccountingWork(db, Date.now(), directory)).toEqual({ pending: false, nextRunAt: null });
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run.costAccountingPending).toBe(true);
+  });
+
+  it("settles a failed subscription-included native run whose coordinator is still retryable", async () => {
+    const { companyId, agentId, runId } = await seed({
+      status: "failed",
+      runtimeMode: "native",
+      usageJson: {
+        accountingReceiptReady: true,
+        billingType: "subscription_included",
+        provider: "codex",
+        model: "local/code",
+        inputTokens: 10,
+        outputTokens: 2,
+        costUsd: 0,
+      },
+    });
+    const [issue] = await db.insert(issues).values({ companyId, title: "Interrupted native run" }).returning();
+    await db.update(heartbeatRuns).set({ nativeIssueId: issue.id }).where(eq(heartbeatRuns.id, runId));
+    await db.insert(nativeRunFinalizations).values({ runId, companyId, issueId: issue.id, phase: "retryable_failure" });
+    await db.insert(budgetReservations).values({ companyId, agentId, runId, amountCents: "0" });
+    expect((await readCostAccountingWork(db, Date.now(), directory)).pending).toBe(true);
+    expect(await accountRunCost(db, runId)).toBe(true);
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run.costAccountingPending).toBe(false);
+    expect(run.costAccountedAt).not.toBeNull();
+    const events = await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.heartbeatRunId, runId)));
+    expect(events).toHaveLength(1);
+    expect(events[0].costCents).toBe(0);
+    expect((await db.select().from(budgetReservations).where(eq(budgetReservations.runId, runId)))[0].state).toBe("settled");
   });
 });

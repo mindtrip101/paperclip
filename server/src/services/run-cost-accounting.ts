@@ -56,17 +56,24 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
     if (object(run.usageJson).accountingCaptureFailed === true) return false;
     const preProviderFailure = object(object(run.resultJson).executionRecovery).providerWorkStarted === false
       || object(run.usageJson).accountingProviderWorkStarted === false;
+    // Local / subscription-included usage is always $0. A terminal failure must
+    // not leave cost_accounting_pending and a held reservation that hard-stops
+    // the agent just because no receipt arrived, or the native coordinator is
+    // still in retryable_failure after the heartbeat itself already failed.
+    const knownZeroCostFailure = text(object(run.usageJson).billingType) === "subscription_included"
+      && ["failed", "timed_out", "cancelled", "interrupted"].includes(run.status);
     // A failed native turn is not necessarily the end of this heartbeat: the
     // coordinator can resume the same run. Only its closed provider boundary
     // authorizes acknowledgement; finalization may still run after a result.
-    if (run.runtimeMode === "native" && !preProviderFailure) {
+    if (run.runtimeMode === "native" && !preProviderFailure && !knownZeroCostFailure) {
       const [coordinator] = await tx.select().from(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, run.id));
       if (coordinator && !coordinator.resultId && coordinator.phase !== "terminal_failure") return false;
     }
     // A stop can mark the run terminal before the provider's shutdown receipt
     // arrives. Keep the debt pending instead of acknowledging an invented zero
-    // and permanently discarding that late receipt.
-    if (!preProviderFailure && object(run.usageJson).accountingReceiptReady === false) return false;
+    // and permanently discarding that late receipt. Known $0 failures are safe
+    // to close: a late receipt cannot create a bill.
+    if (!preProviderFailure && !knownZeroCostFailure && object(run.usageJson).accountingReceiptReady === false) return false;
     // Acknowledgement is part of the same transaction. Budget checks inside
     // this transaction must not mistake this receipt for missing accounting.
     await tx.update(heartbeatRuns).set({ costAccountingPending: false, costAccountedAt: new Date() }).where(eq(heartbeatRuns.id, run.id));
@@ -161,17 +168,24 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
   return accounted;
 }
 
+function knownZeroCostFailurePredicate() {
+  return sql`(${heartbeatRuns.usageJson}->>'billingType' = 'subscription_included'
+    and ${heartbeatRuns.status} in ('failed', 'timed_out', 'cancelled', 'interrupted'))`;
+}
+
 function actionableRunAccounting() {
   return and(
     eq(heartbeatRuns.costAccountingPending, true), inArray(heartbeatRuns.status, terminalStatuses),
     or(sql`${heartbeatRuns.costAccountedAt} is not null`, and(
       sql`${heartbeatRuns.usageJson}->>'accountingCaptureFailed' is distinct from 'true'`,
-      sql`(${heartbeatRuns.resultJson}->'executionRecovery'->>'providerWorkStarted' = 'false'
-        or ${heartbeatRuns.usageJson}->>'accountingProviderWorkStarted' = 'false'
-        or not exists (select 1 from ${nativeRunFinalizations} where ${nativeRunFinalizations.runId} = ${heartbeatRuns.id}
-        and ${heartbeatRuns.runtimeMode} = 'native' and ${nativeRunFinalizations.resultId} is null
-        and ${nativeRunFinalizations.phase} <> 'terminal_failure'))`,
-      sql`(${heartbeatRuns.usageJson}->>'accountingReceiptReady' is distinct from 'false' or ${heartbeatRuns.resultJson}->'executionRecovery'->>'providerWorkStarted' = 'false' or ${heartbeatRuns.usageJson}->>'accountingProviderWorkStarted' = 'false')`,
+      or(knownZeroCostFailurePredicate(), and(
+        sql`(${heartbeatRuns.resultJson}->'executionRecovery'->>'providerWorkStarted' = 'false'
+          or ${heartbeatRuns.usageJson}->>'accountingProviderWorkStarted' = 'false'
+          or not exists (select 1 from ${nativeRunFinalizations} where ${nativeRunFinalizations.runId} = ${heartbeatRuns.id}
+          and ${heartbeatRuns.runtimeMode} = 'native' and ${nativeRunFinalizations.resultId} is null
+          and ${nativeRunFinalizations.phase} <> 'terminal_failure'))`,
+        sql`(${heartbeatRuns.usageJson}->>'accountingReceiptReady' is distinct from 'false' or ${heartbeatRuns.resultJson}->'executionRecovery'->>'providerWorkStarted' = 'false' or ${heartbeatRuns.usageJson}->>'accountingProviderWorkStarted' = 'false')`,
+      )),
     )),
   );
 }
