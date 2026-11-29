@@ -1,3 +1,4 @@
+import { isHollowProviderAgentMessageDone } from "./contracts/completion-result.js";
 import { randomUUID } from "node:crypto";
 import { nativeSystemInstructions } from "./backends/runtime-context.js";
 
@@ -2723,6 +2724,15 @@ export async function executeNativeSession(
         if (settledCompletion === null) {
           throw new Error(
             "native_finalization_missing: session returned no semantic result",
+          );
+        }
+        if (
+          isHollowProviderAgentMessageDone(settledCompletion.result) &&
+          "task" in input &&
+          input.task.workMode === "standard"
+        ) {
+          throw new Error(
+            "native_finalization_hollow_done: provider marked the task done from an agent message with no artifacts, verification, or evidence other than provider:codex:agent-message",
           );
         }
         let terminal: PrpTerminalState;

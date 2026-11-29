@@ -9,6 +9,7 @@ import {
   PRP_COMPLETION_RESULT_OUTPUT_SCHEMA,
   PRP_COMPLETION_RESULT_PROVIDER_INPUT_SCHEMA,
   PRP_COMPLETION_TOOL_DESCRIPTION,
+  isHollowProviderAgentMessageDone,
 } from "./completion-result.js";
 import { codexSemanticToolSpecs } from "../drivers/codex/codex-driver-values.js";
 
@@ -285,5 +286,45 @@ describe("provider-neutral completion result schema", () => {
       ownerClass: "agent",
     } as never];
     expect(validate(result)).toBe(false);
+  });
+});
+
+describe("isHollowProviderAgentMessageDone", () => {
+  const hollow = {
+    reportedWorkDisposition: "done",
+    completionClaim: { objectiveSatisfied: true },
+    evidence: [{ ref: "provider:codex:agent-message" }],
+    artifacts: [],
+    verification: [],
+  };
+
+  it("detects a done claim whose only evidence is the Codex agent message", () => {
+    expect(isHollowProviderAgentMessageDone(hollow)).toBe(true);
+  });
+
+  it.each(["yielded", "blocked"])("does not flag a %s result", reportedWorkDisposition => {
+    expect(isHollowProviderAgentMessageDone({ ...hollow, reportedWorkDisposition })).toBe(false);
+  });
+
+  it("requires an objective claim and no verification", () => {
+    expect(isHollowProviderAgentMessageDone(undefined)).toBe(false);
+    expect(isHollowProviderAgentMessageDone({ ...hollow, completionClaim: { objectiveSatisfied: false } })).toBe(false);
+    expect(isHollowProviderAgentMessageDone({ ...hollow, verification: [{ status: "passed" }] })).toBe(false);
+    expect(isHollowProviderAgentMessageDone({ ...hollow, evidence: [...hollow.evidence, { ref: "workspace:diff" }] })).toBe(false);
+  });
+
+  it("does not flag a done result with real artifacts or other evidence", () => {
+    expect(isHollowProviderAgentMessageDone({
+      ...hollow,
+      artifacts: [{ path: "src/example.ts" }],
+    })).toBe(false);
+    expect(isHollowProviderAgentMessageDone({
+      ...hollow,
+      evidence: [{ ref: "workspace:diff" }],
+    })).toBe(false);
+    expect(isHollowProviderAgentMessageDone({
+      ...hollow,
+      evidence: [],
+    })).toBe(false);
   });
 });

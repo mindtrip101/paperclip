@@ -1,6 +1,7 @@
 import { HarnessReconciliationError } from "../../contracts/harness-driver.js";
 import { isNativeRestartInterruption } from "../../contracts/native-session-backend.js";
 import type { PrpStructuredRunResult } from "../../protocol/replay-contract.js";
+import { isHollowProviderAgentMessageDone } from "../../contracts/completion-result.js";
 import { boundedCodexPayload as boundedPayload, isRetainableCodexPayload } from "./codex-boundaries.js";
 import type { CodexSessionState } from "./codex-session-state.js";
 import type {
@@ -54,6 +55,13 @@ export function admitResult(
     turnId?: string,
   ): SemanticResultAdmission {
     const fingerprint = canonicalJson(result);
+    if (isHollowProviderAgentMessageDone(result)) {
+      state.emit("harness.diagnostic", {
+        code: "hollow_provider_agent_message_done",
+        message: "Ignored a done completion claim whose only evidence is provider:codex:agent-message.",
+      });
+      return "ignored";
+    }
     if (state.resultFingerprint !== null) {
       const same = state.normalizeReplayPayload
         ? replayFingerprint(state, JSON.parse(state.resultFingerprint)) === replayFingerprint(state, result)

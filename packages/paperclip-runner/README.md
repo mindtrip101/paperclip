@@ -892,3 +892,13 @@ the host restarts that resource with a new socket. Do not remove its lock marker
 while daemon work might still be running. The socket and its parent must be private,
 canonical paths owned by the same account. Local stdio assignment requires Unix;
 other platforms retain the HTTP path.
+
+### Hollow Codex completion claims
+
+The Codex driver ignores a `done` result with `objectiveSatisfied: true` when
+its only evidence is `provider:codex:agent-message` and it has no artifacts or
+verification. It emits `hollow_provider_agent_message_done` and leaves the
+semantic result unset so a later supported result can be admitted.
+The native runtime also rejects such a settled result for standard tasks with
+`native_finalization_hollow_done` before it calls `completeRun`.
+This guard rejects false success; it does not start a continuation turn.
